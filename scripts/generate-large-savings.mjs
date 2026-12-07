@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import { extractSavingsProposalData } from './irr-report.mjs';
 import { MANUAL_LOGIN_EXIT_CODE } from './login-agency.mjs';
+import { PDF_RETRY_CLOSED_EXIT_CODE } from './proposal-pdf.mjs';
 import {
   buildSavingsAnalysisPath,
   resolveProposalOutput,
@@ -77,6 +78,10 @@ function runSingleProposal(configPath, freshLogin) {
         reject(new SavingsAnalysisError('MANUAL_LOGIN_TIMEOUT', '请完成手动登录后重新运行'));
         return;
       }
+      if (code === PDF_RETRY_CLOSED_EXIT_CODE) {
+        reject(new SavingsAnalysisError('PDF_RETRY_WINDOW_CLOSED', 'PDF 核验未完成，使用者已关闭当前标签页；不会重启 Chrome'));
+        return;
+      }
       reject(new SavingsAnalysisError(
         'SAVINGS_ANALYSIS_PROPOSAL_FAILED',
         signal
@@ -137,7 +142,7 @@ async function generateScenarioWithRetry({
       return;
     } catch (error) {
       lastError = error;
-      if (error.code === 'MANUAL_LOGIN_TIMEOUT' || attempt === 3) break;
+      if (['MANUAL_LOGIN_TIMEOUT', 'PDF_RETRY_WINDOW_CLOSED'].includes(error.code) || attempt === 3) break;
       console.log(
         `\n⚠️ ${label}第 ${attempt} 次失败，等待 8 秒后用全新独立 Chrome 重试`,
       );

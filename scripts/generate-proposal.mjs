@@ -17,6 +17,7 @@ import {
   MANUAL_LOGIN_EXIT_CODE,
 } from './login-agency.mjs';
 import { generateIrrReport } from './irr-report.mjs';
+import { captureProposalPdf, PDF_RETRY_CLOSED_EXIT_CODE } from './proposal-pdf.mjs';
 import {
   DEFAULT_PROPOSAL_ROOT,
   resolveProposalOutput,
@@ -797,24 +798,6 @@ async function hasVisibleButton(page, regex) {
   }, [source, flags]).catch(() => false);
 }
 
-async function waitForPdfViewer(context, timeout = 45_000) {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    for (const ownerPage of context.pages().filter(candidate => !candidate.isClosed())) {
-      const viewerFrame = ownerPage.frames().find(frame => /viewer\.html|pdfjs/i.test(frame.url()));
-      if (viewerFrame) return { ownerPage, viewerFrame };
-    }
-    await sleep(250);
-  }
-  return null;
-}
-
-async function saveDownloadedPdf(download, outputPath) {
-  const temporaryPath = await download.path();
-  if (!temporaryPath) throw new LoginError('PDF_DOWNLOAD_PATH_MISSING', '浏览器下载未返回临时文件');
-  return savePdfBuffer(fs.readFileSync(temporaryPath), outputPath);
-}
-
 function savePdfBuffer(file, outputPath) {
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   if (file.length < 10_000 || file.subarray(0, 5).toString() !== '%PDF-') {
@@ -830,182 +813,6 @@ function savePdfBuffer(file, outputPath) {
   }
   console.log(`\n✅ PDF: ${outputPath} (${file.length} bytes)`);
   return true;
-}
-
-async function clickExactVisibleText(page, texts, label) {
-  const result = await page.evaluate(candidates => {
-    const normalize = value => (value || '').replace(/\s+/g, ' ').trim();
-    const visible = element => {
-      const style = getComputedStyle(element);
-      const rect = element.getBoundingClientRect();
-      return style.display !== 'none'
-        && style.visibility !== 'hidden'
-        && style.opacity !== '0'
-        && rect.width > 0
-        && rect.height > 0;
-    };
-    const elements = [...document.querySelectorAll('*')]
-      .filter(element => visible(element) && candidates.includes(normalize(element.textContent)))
-      .filter(element =>
-        ![...element.children].some(child =>
-          visible(child) && candidates.includes(normalize(child.textContent))
-        )
-      );
-    const target = elements[0];
-    if (!target) return { clicked: false };
-    target.click();
-    return {
-      clicked: true,
-      text: normalize(target.textContent),
-      tag: target.tagName,
-      className: String(target.className || '').slice(0, 120),
-    };
-  }, texts);
-  if (result.clicked) console.log(`   👉 ${label}:`, JSON.stringify(result));
-  return result.clicked;
-}
-
-async function downloadProposalPdf(context, page, outputPath) {
-  if (!await hasVisibleButton(page, /檢視詳盡建議書|详尽建议书|View Detailed/i)) {
-    return false;
-  }
-  let capturedPdf;
-  let resolveCapturedPdf;
-  const capturedPdfPromise = new Promise(resolve => {
-    resolveCapturedPdf = resolve;
-  });
-  const networkCandidates = [];
-  page.on('response', async response => {
-    const contentType = response.headers()['content-type'] || '';
-    const rawUrl = response.url();
-    if (!/pdf|proposal|illustration|report/i.test(rawUrl) && !/pdf|octet-stream/i.test(contentType)) {
-      return;
-    }
-    let safeUrl = rawUrl;
-    try {
-      const parsed = new URL(rawUrl);
-      safeUrl = `${parsed.origin}${parsed.pathname}`;
-    } catch {}
-    networkCandidates.push({
-      url: safeUrl,
-      status: response.status(),
-      contentType,
-    });
-    try {
-      const body = await response.body();
-      let pdf = body.subarray(0, 5).toString() === '%PDF-' ? body : null;
-      if (!pdf && /json|text/i.test(contentType)) {
-        const match = body.toString('utf8').match(/JVBERi0[A-Za-z0-9+/=]{1000,}/);
-        if (match) pdf = Buffer.from(match[0], 'base64');
-      }
-      if (pdf && pdf.length >= 10_000 && !capturedPdf) {
-        capturedPdf = pdf;
-        resolveCapturedPdf(pdf);
-      }
-    } catch {}
-  });
-
-  await clickButtonEval(page, /檢視詳盡建議書|详尽建议书|View Detailed/i, '檢視詳盡建議書');
-  const viewDeadline = Date.now() + 20_000;
-  while (Date.now() < viewDeadline && !/\/viewPdf\//i.test(page.url())) {
-    await sleep(250);
-  }
-  if (/\/viewPdf\//i.test(page.url())) await waitPgsCycle(page, 60_000);
-  if (capturedPdf) return savePdfBuffer(capturedPdf, outputPath);
-
-  let viewer = await waitForPdfViewer(context, 2_000);
-  if (!viewer) {
-    const previewState = await page.evaluate(() => {
-      const visible = element => {
-        const style = getComputedStyle(element);
-        const rect = element.getBoundingClientRect();
-        return style.display !== 'none'
-          && style.visibility !== 'hidden'
-          && style.opacity !== '0'
-          && rect.width > 0
-          && rect.height > 0;
-      };
-      return {
-        text: (document.body.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 1000),
-        controls: [...document.querySelectorAll('button, a, [role="button"], [role="tab"]')]
-          .filter(visible)
-          .map(element => (element.textContent || '').replace(/\s+/g, ' ').trim())
-          .filter(Boolean)
-          .slice(0, 40),
-        frames: [...document.querySelectorAll('iframe')]
-          .map(element => ({ id: element.id, src: element.src })),
-        embeds: [...document.querySelectorAll('embed, object')]
-          .map(element => ({ tag: element.tagName, src: element.src || element.data || '' })),
-        versions: [...document.querySelectorAll('*')]
-          .filter(element => /^(簽名版|签名版|完整版|完整版本|Full Version)$/.test(
-            (element.textContent || '').replace(/\s+/g, ' ').trim(),
-          ))
-          .filter(element =>
-            ![...element.children].some(child =>
-              /^(簽名版|签名版|完整版|完整版本|Full Version)$/.test(
-                (child.textContent || '').replace(/\s+/g, ' ').trim(),
-              )
-            )
-          )
-          .map(element => ({
-            tag: element.tagName,
-            className: String(element.className || '').slice(0, 120),
-            parent: element.parentElement?.outerHTML.slice(0, 500),
-          })),
-      };
-    });
-    console.log('   🔎 PDF 预览页:', JSON.stringify(previewState));
-
-    const downloadPromise = page.waitForEvent('download', { timeout: 60_000 }).catch(() => null);
-    const clickedFull = await clickExactVisibleText(
-      page,
-      ['完整版', '完整版本', 'Full Version'],
-      '完整版',
-    );
-    if (clickedFull) {
-      const outcome = await Promise.race([
-        downloadPromise.then(download => ({ download })),
-        waitForPdfViewer(context, 45_000).then(foundViewer => ({ viewer: foundViewer })),
-        capturedPdfPromise.then(buffer => ({ buffer })),
-      ]);
-      if (outcome.download) return saveDownloadedPdf(outcome.download, outputPath);
-      if (outcome.buffer) return savePdfBuffer(outcome.buffer, outputPath);
-      viewer = outcome.viewer;
-    }
-  }
-  if (!viewer) {
-    const pageStates = context.pages().map(candidate => ({
-      url: `${new URL(candidate.url()).origin}${new URL(candidate.url()).pathname}${new URL(candidate.url()).hash.split('?')[0]}`,
-      frames: candidate.frames().map(frame => frame.url()).filter(Boolean),
-    }));
-    console.log('   🔎 PDF viewer 未出现:', JSON.stringify({ pageStates, networkCandidates }));
-    throw new LoginError('PDF_VIEWER_TIMEOUT', 'PDF 预览页未出现下载或 PDF viewer');
-  }
-
-  try {
-    await viewer.viewerFrame.waitForFunction(
-      () => window.PDFViewerApplication?.pdfDocument?.numPages > 0,
-      null,
-      { timeout: 60_000 },
-    );
-    const base64 = await viewer.viewerFrame.evaluate(async () => {
-      const bytes = await window.PDFViewerApplication.pdfDocument.getData();
-      let binary = '';
-      const chunkSize = 0x8000;
-      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-        binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
-      }
-      return btoa(binary);
-    });
-    return savePdfBuffer(Buffer.from(base64, 'base64'), outputPath);
-  } catch (error) {
-    console.log('   ⚠️ PDF.js 直接取数失败，回退下载按钮:', error.message);
-  }
-
-  const downloadPromise = viewer.ownerPage.waitForEvent('download', { timeout: 40_000 });
-  await viewer.viewerFrame.locator('#download').evaluate(element => element.click());
-  const download = await downloadPromise;
-  return saveDownloadedPdf(download, outputPath);
 }
 
 /** Click a visible MUI radio by exact label text and verify the DOM state. */
@@ -1979,6 +1786,7 @@ async function main() {
 
   // ════════════════ Step 3: 基本计划 ════════════════
   console.log('\n─── Step 3: 基本计划 ───');
+  let expectedSumAssured = CONFIG.sumAssured;
 
   const sameOwner = CONFIG.sameAsInsured && CONFIG.age >= 18;
   await selectRadioValue(page, 'ownerSameWithInsured', sameOwner ? '1' : '0', '保单持有人');
@@ -2058,7 +1866,8 @@ async function main() {
       if (calculatedBasicAmount && !budgetDialogVisible) break;
       await sleep(250);
     }
-    if (!calculatedBasicAmount || budgetDialogVisible) {
+    expectedSumAssured = Number(calculatedBasicAmount.replace(/,/g, ''));
+    if (!Number.isFinite(expectedSumAssured) || expectedSumAssured <= 0 || budgetDialogVisible) {
       await inspectCurrentForm(page, '预算每年保费计算失败');
       throw new LoginError(
         'ANNUAL_PREMIUM_CALCULATION_TIMEOUT',
@@ -2278,14 +2087,10 @@ async function main() {
 
   // ════════════════ Step 7: 下载 PDF ════════════════
   console.log('\n─── Step 7: 下载 PDF ───');
-  const pdfSaved = await downloadProposalPdf(
-    ctx,
-    page,
-    OUTPUT.pdfPath,
-  );
-  if (!pdfSaved) {
-    throw new LoginError('PDF_START_NOT_FOUND', '完成页没有可用的详尽建议书入口');
-  }
+  const pdf = await captureProposalPdf(ctx, page, {
+    productType: CONFIG.productType, age: CONFIG.age, sumAssured: expectedSumAssured, premiumTerm: CONFIG.premiumTerm,
+  });
+  savePdfBuffer(pdf, OUTPUT.pdfPath);
   if (CONFIG.productType === 'savings') {
     try {
       const irr = await generateIrrReport(
@@ -2319,9 +2124,10 @@ async function main() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch(async e => {
     console.error(`❌ ${e.message}`);
-    process.exitCode = e.code === 'MANUAL_LOGIN_TIMEOUT' ? MANUAL_LOGIN_EXIT_CODE : 1;
+    process.exitCode = e.code === 'MANUAL_LOGIN_TIMEOUT' ? MANUAL_LOGIN_EXIT_CODE
+      : e.code === 'PDF_RETRY_WINDOW_CLOSED' ? PDF_RETRY_CLOSED_EXIT_CODE : 1;
     const context = automationSession?.context;
-    if (keepWindow && context?.pages().some(page => !page.isClosed())) {
+    if (keepWindow && e.code !== 'PDF_RETRY_WINDOW_CLOSED' && context?.pages().some(page => !page.isClosed())) {
       console.log('BROWSER_KEPT_OPEN 已保留独立 Chrome 供排查，关闭窗口后脚本才退出。');
       while (context.pages().some(page => !page.isClosed())) await sleep(500);
     }
