@@ -18,7 +18,7 @@ function requireField(condition, code, message) {
   if (!condition) throw new Error(`COMPARE_${code}: ${message}`);
 }
 
-async function readPages(pdfPath) {
+export async function readPages(pdfPath) {
   const task = getDocument({ data: new Uint8Array(await fs.readFile(pdfPath)) });
   try {
     const pdf = await task.promise;

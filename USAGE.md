@@ -123,6 +123,12 @@ npm run from-pdf -- --analysis --insured-name "张先生" \
 柱状图用斜纹及「估」标明估算金额，采用估值的倍数附「（估）」。
 [图片取数、降级方式与参数](references/photo-comparison.md#自动出图)
 
+### 同一受保人的两档保额图
+
+给 Agent 两份同一受保人、同币种、不同保额的香港友邦重疾险 PDF，并指定汇率。
+Agent 用 [两档保额并列图](references/workflow.md#两档保额并列图) 流程生成单张人民币简注版：
+低保额在左，高保额在右，不显示负 IRR，不算差额或倍数。此流程不需要登录。
+
 ## 5. 准备计划书参数
 
 复制对应产品的示例，建立不提交到 Git 的 `params.json`。未成年受保人必须填写
