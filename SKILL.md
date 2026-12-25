@@ -106,7 +106,8 @@ macOS:   bash scripts/bootstrap.sh
 入口会准备 Node、锁定依赖、独立 Chrome，首次确认香港网络和 Agency 登录状态。
 初始化或出单时看到 `MANUAL_LOGIN_REQUIRED`，立即提醒使用者在当前独立 Chrome
 手动登录（包括扫码或验证）。保持脚本运行，等待进入 Agency 首页后自动继续。
-后续运行会恢复独立 Chrome 中尚未过期的会话。遇到 `IPGS_MANUAL_ENTRY` 时，不重启
+后续运行会恢复独立 Chrome 中尚未过期的会话。看到 `IPGS_BLANK_RETRY` 时等待脚本
+自动在原会话重进，不要要求手动点击、重新扫码或另启进程。遇到 `IPGS_MANUAL_ENTRY` 时，不重启
 脚本或 Chrome；请使用者在同一窗口检查提示或打开 iPGS+，现有脚本会接着执行。
 对单份出单流程，使用者明确要求保留窗口等候或现场排查时，可运行
 `npm run generate -- params.json --keep-window`，登录和 iPGS+ 等待无倒计时；失败后保留窗口，关闭该窗口才结束。
@@ -284,6 +285,8 @@ npm run generate:fresh -- params.json
 无提领默认生成香槟金深蓝 IRR 演示图（新出单、已有 PDF、大单基准通用）。
 展示第 5、10、15 年，第 20 年起每 5 年一行，另列演示回本年及截至 100 岁的
 末年，重复年份只列一次。负值或无解只留空 IRR，保留金额及逐年 Excel。
+图顶两项美元基本保费各自四舍五入到整美元，表头用“年末退保发还总额”，不加括注。
+IRR 和回本年仍用未取整的实际保费计算。
 提领图改读主情景“现金提取后之退保发还金额”，展示累计
 提取、合计总额、总保费倍数及包含提取现金流的综合 IRR。
 
@@ -436,6 +439,8 @@ npm run generate:fresh -- params.json
 | 现象 | 原因 | 解法 |
 |------|------|------|
 | `MANUAL_LOGIN_REQUIRED` / `MANUAL_LOGIN_TIMEOUT` | 需要手动登录或等待超时 | 提醒使用者在独立 Chrome 登录，超时后再重跑 |
+| `IPGS_BLANK_RETRY` | 首次填表前白屏或脚本 503 且页面空白 | 等待原窗口自动重进，最多两次 |
+| `IPGS_ENTRY_FAILED` | 原会话自动恢复失败 | 保留独立窗口，报告故障；大单也不重启 Chrome |
 | `IPGS_MANUAL_ENTRY` | 已登录但尚未进入 iPGS+ | 使用同一个窗口检查提示或打开 iPGS+，脚本最多等 5 分钟 |
 | `SETUP_NOT_READY` | 一个或多个本地环境条件不满足 | 逐项执行输出中每个 `❌` 下方的“处理”指引 |
 | `PARAMS_*` / `PRODUCT_UNSUPPORTED` | 参数缺失、格式错误或分类不支持 | 只修正错误字段，重新运行 `npm run params:check -- params.json` |

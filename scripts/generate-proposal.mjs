@@ -26,6 +26,7 @@ import {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let automationSession;
 const keepWindow = process.argv.includes('--keep-window');
+export const IPGS_ENTRY_EXIT_CODE = 4;
 
 // ====== 参数默认 ======
 const DEFAULTS = {
@@ -510,13 +511,32 @@ async function waitForStep2(page, timeout = 30_000) {
 
 async function waitForStep1Ready(page, timeout = 30_000) {
   const deadline = Date.now() + timeout;
+  let blankSince = 0;
   while (Date.now() < deadline) {
     await declineUnbornDialog(page);
-    const ready = await page.locator('input[name="insuredAge"]').count().catch(() => 0);
-    if (ready) return true;
+    const state = await page.evaluate(() => {
+      if (document.querySelector('input[name="insuredAge"]')) return 'ready';
+      const route = location.hash.split('?')[0];
+      if (document.readyState !== 'complete' || !location.hostname.startsWith('aiahk-apps')
+        || !location.pathname.startsWith('/pgs/') || !['', '#/', '#/proposal/index'].includes(route)
+        || document.body.innerText.trim() || document.querySelector('input,button,[role="dialog"],iframe')) {
+        return 'loading';
+      }
+      // Resource timing also covers scripts fetched before Playwright saw the popup.
+      return performance.getEntriesByType('resource').some(entry =>
+        entry.initiatorType === 'script' && entry.responseStatus === 503
+        && new URL(entry.name).origin === location.origin) ? 'script503' : 'blank';
+    }).catch(() => 'loading');
+    if (state === 'ready') return state;
+    if (state === 'loading') blankSince = 0;
+    else {
+      blankSince ||= Date.now();
+      if (Date.now() - blankSince >= (state === 'script503' ? 1000 : 8000)) return state;
+    }
     await sleep(250);
   }
-  return false;
+  await inspectPgsState(page, '受保人表单未出现');
+  throw new LoginError('STEP1_NOT_READY', '受保人表单 30 秒内未出现');
 }
 
 async function waitForStep6NameFields(page, names, timeout = 45_000) {
@@ -1470,7 +1490,7 @@ async function configureSavingsWithdrawal(page, plan) {
 }
 
 // ====== iPGS+ 打开 ======
-export async function openIpgs(agency, { entryWaitMs = 5 * 60_000, handoffAfterMs = 15_000 } = {}) {
+export async function openIpgs(agency, { entryWaitMs = 5 * 60_000, handoffAfterMs = 15_000, reentry = false } = {}) {
   if (!agency.url().includes('/electronic')) {
     await agency.goto(new URL('electronic', agency.url()).href, { waitUntil: 'domcontentloaded' });
   }
@@ -1490,6 +1510,7 @@ export async function openIpgs(agency, { entryWaitMs = 5 * 60_000, handoffAfterM
     }
   }
   let prompted = false;
+  let retriedLink = false;
   let pgs;
   while (Date.now() < deadline && context.pages().some(page => !page.isClosed())) {
     pgs = context.pages().find(page => {
@@ -1498,7 +1519,13 @@ export async function openIpgs(agency, { entryWaitMs = 5 * 60_000, handoffAfterM
         && /aiahk-apps.*pgs/i.test(url) && !url.includes('/logout');
     });
     if (pgs) break;
-    if (!prompted && (!activated || Date.now() - started >= handoffAfterMs)) {
+    if (!activated && !retriedLink && !agency.isClosed() && agency.url() === existing.get(agency)
+      && await link.isVisible()) {
+      retriedLink = true;
+      activated = await activate();
+      if (activated) continue;
+    }
+    if (!reentry && !prompted && (!activated || Date.now() - started >= handoffAfterMs)) {
       prompted = true;
       console.log('IPGS_MANUAL_ENTRY 请在同一独立 Chrome 检查提示或点击 iPGS+；脚本继续等待，不要重启或重新扫码。');
     }
@@ -1519,6 +1546,35 @@ export async function openIpgs(agency, { entryWaitMs = 5 * 60_000, handoffAfterM
     throw new LoginError('PGS_LOADING_TIMEOUT', 'iPGS+ 页面加载遮罩 15 秒内未消失');
   }
   return pgs;
+}
+
+export async function openIpgsForm(agency) {
+  const portal = new URL('electronic', agency.url());
+  let page = await openIpgs(agency, { entryWaitMs: keepWindow ? Infinity : undefined });
+  for (let attempt = 0; ; attempt++) {
+    const state = await waitForStep1Ready(page);
+    if (state === 'ready') return page;
+    const reason = state === 'script503' ? '脚本 HTTP 503，页面空白' : '持续白屏';
+    if (attempt === 2) {
+      throw new LoginError('IPGS_ENTRY_FAILED', `${reason}，已在原会话重进两次，停止重试`);
+    }
+    console.log(`IPGS_BLANK_RETRY ${reason}，从原会话电子服务重新进入（${attempt + 1}/2）`);
+    try {
+      // A same-tab SSO may have replaced the portal. Never navigate the PGS tab directly.
+      if (agency === page || agency.isClosed()) {
+        agency = await page.context().newPage();
+        await agency.goto(portal.href, { waitUntil: 'domcontentloaded' });
+      }
+      if (new URL(agency.url()).origin !== portal.origin || !agency.url().includes('/electronic')) {
+        throw new Error('Portal unavailable');
+      }
+      // A named window could otherwise reuse the failed tab at the identical URL.
+      await page.close();
+      page = await openIpgs(agency, { entryWaitMs: 45_000, reentry: true });
+    } catch {
+      throw new LoginError('IPGS_ENTRY_FAILED', '原会话未能重新进入 iPGS+，未重启 Chrome');
+    }
+  }
 }
 
 // ====== 主流程 ======
@@ -1552,17 +1608,13 @@ async function main() {
   tick('Chrome+登录');
 
   // ── 2) iPGS+ ──
-  const page = await openIpgs(agency, { entryWaitMs: keepWindow ? Infinity : undefined });
+  const page = await openIpgsForm(agency);
   console.log('   ✅ PGS 已就绪');
   tick('iPGS+');
 
   // ════════════════ Step 1: 受保人 ════════════════
   console.log('\n─── Step 1: 受保人 ───');
   await waitPgs(page);
-  if (!await waitForStep1Ready(page)) {
-    await inspectPgsState(page, '受保人表单未出现');
-    throw new LoginError('STEP1_NOT_READY', '受保人表单 30 秒内未出现');
-  }
   await sleep(750);
 
   // PGS 首次打开可能叠加声明或提示弹窗；严格按顶层按钮顺序处理。
@@ -2126,9 +2178,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   main().catch(async e => {
     console.error(`❌ ${e.message}`);
     process.exitCode = e.code === 'MANUAL_LOGIN_TIMEOUT' ? MANUAL_LOGIN_EXIT_CODE
+      : e.code === 'IPGS_ENTRY_FAILED' ? IPGS_ENTRY_EXIT_CODE
       : e.code === 'PDF_RETRY_WINDOW_CLOSED' ? PDF_RETRY_CLOSED_EXIT_CODE : 1;
     const context = automationSession?.context;
-    if (keepWindow && e.code !== 'PDF_RETRY_WINDOW_CLOSED' && context?.pages().some(page => !page.isClosed())) {
+    if ((keepWindow || e.code === 'IPGS_ENTRY_FAILED') && e.code !== 'PDF_RETRY_WINDOW_CLOSED'
+      && context?.pages().some(page => !page.isClosed())) {
       console.log('BROWSER_KEPT_OPEN 已保留独立 Chrome 供排查，关闭窗口后脚本才退出。');
       while (context.pages().some(page => !page.isClosed())) await sleep(500);
     }

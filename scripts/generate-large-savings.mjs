@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { extractSavingsProposalData } from './irr-report.mjs';
+import { IPGS_ENTRY_EXIT_CODE } from './generate-proposal.mjs';
 import { MANUAL_LOGIN_EXIT_CODE } from './login-agency.mjs';
 import { PDF_RETRY_CLOSED_EXIT_CODE } from './proposal-pdf.mjs';
 import {
@@ -82,6 +83,10 @@ function runSingleProposal(configPath, freshLogin) {
         reject(new SavingsAnalysisError('PDF_RETRY_WINDOW_CLOSED', 'PDF 核验未完成，使用者已关闭当前标签页；不会重启 Chrome'));
         return;
       }
+      if (code === IPGS_ENTRY_EXIT_CODE) {
+        reject(new SavingsAnalysisError('IPGS_ENTRY_FAILED', 'iPGS+ 原会话恢复失败，不重启 Chrome'));
+        return;
+      }
       reject(new SavingsAnalysisError(
         'SAVINGS_ANALYSIS_PROPOSAL_FAILED',
         signal
@@ -142,7 +147,8 @@ async function generateScenarioWithRetry({
       return;
     } catch (error) {
       lastError = error;
-      if (['MANUAL_LOGIN_TIMEOUT', 'PDF_RETRY_WINDOW_CLOSED'].includes(error.code) || attempt === 3) break;
+      if (['MANUAL_LOGIN_TIMEOUT', 'PDF_RETRY_WINDOW_CLOSED', 'IPGS_ENTRY_FAILED'].includes(error.code)
+        || attempt === 3) break;
       console.log(
         `\n⚠️ ${label}第 ${attempt} 次失败，等待 8 秒后用全新独立 Chrome 重试`,
       );

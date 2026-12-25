@@ -6,8 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { resolveDefaultChromeDir } from '../scripts/runtime-platform.mjs';
-import { openIpgs } from '../scripts/generate-proposal.mjs';
+import { chromium } from 'playwright';
+import { findChromeExecutable, resolveDefaultChromeDir } from '../scripts/runtime-platform.mjs';
+import { openIpgs, openIpgsForm } from '../scripts/generate-proposal.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -52,6 +53,30 @@ test('reloads the electronic services page once on the portal error without chan
   assert.match(log.mock.calls[0].arguments[0], /IPGS_PORTAL_RETRY/);
 });
 
+test('activates a late portal link without requesting manual entry', async t => {
+  const log = t.mock.method(console, 'log', () => {});
+  const pages = [];
+  let presses = 0;
+  const pgs = { url: () => 'https://aiahk-apps.example.test/pgs/index', isClosed: () => false, evaluate: async () => true };
+  const agency = {
+    url: () => 'https://portal.example.test/electronic',
+    isClosed: () => false,
+    context: () => ({ pages: () => pages }),
+    getByText: () => ({ first: () => ({ isVisible: async () => false }) }),
+    getByRole: () => ({ first: () => ({
+      isVisible: async () => true,
+      press: async () => {
+        if (++presses === 1) throw new Error('not ready');
+        pages.push(pgs);
+      },
+    }) }),
+  };
+  pages.push(agency);
+  assert.equal(await openIpgs(agency, { entryWaitMs: 800 }), pgs);
+  assert.equal(presses, 2);
+  assert.equal(log.mock.callCount(), 0);
+});
+
 test('keeps the signed-in Chrome context while waiting for a manual iPGS+ launch', async t => {
   const log = t.mock.method(console, 'log', () => {});
   const pgs = { url: () => 'https://aiahk-apps.example.test/pgs/index', isClosed: () => false, evaluate: async () => true };
@@ -64,7 +89,7 @@ test('keeps the signed-in Chrome context while waiting for a manual iPGS+ launch
     isClosed: () => false,
     context: () => ({ pages: () => pages }),
     getByText: () => ({ first: () => ({ isVisible: async () => false }) }),
-    getByRole: () => ({ first: () => ({ press: async () => {
+    getByRole: () => ({ first: () => ({ isVisible: async () => false, press: async () => {
       assert.match(current, /\/electronic$/);
       setTimeout(() => pages.push(freshPgs), 10);
       throw new Error('入口未就绪');
@@ -73,6 +98,60 @@ test('keeps the signed-in Chrome context while waiting for a manual iPGS+ launch
   pages.push(agency);
   assert.equal(await openIpgs(agency, { entryWaitMs: 2000 }), freshPgs);
   assert.match(log.mock.calls[0].arguments[0], /IPGS_MANUAL_ENTRY/);
+});
+
+test('iPGS+ entry waits for the insured form and recovers in the original Chrome session', async t => {
+  const executablePath = findChromeExecutable();
+  if (!executablePath) return t.skip('Chrome not installed');
+  const browser = await chromium.launch({ executablePath, headless: true });
+  t.after(() => browser.close());
+  for (const [scenario, attempts] of [['503', 2], ['same-tab', 2], ['blank', 2], ['slow', 1], ['persistent', 3]]) {
+    await t.test(scenario, async t => {
+      const log = t.mock.method(console, 'log', () => {});
+      const context = await browser.newContext();
+      t.after(() => context.close());
+      let launches = 0;
+      const target = 'https://aiahk-apps.example.test/pgs/a/#/proposal/index';
+      await context.route('**/*', async route => {
+        const url = new URL(route.request().url());
+        if (url.pathname === '/electronic') {
+          const windowName = scenario === 'same-tab' ? '_self' : 'pgs';
+          return route.fulfill({ contentType: 'text/html', body: `<a target="${windowName}" href="${target}">iPGS+</a>` });
+        }
+        if (url.pathname === '/pgs/a/') {
+          launches++;
+          return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div><script src="/form.js"></script>' });
+        }
+        if (url.pathname !== '/form.js') return route.abort();
+        if (scenario === 'persistent' || (['503', 'same-tab'].includes(scenario) && launches === 1)) {
+          return route.fulfill({ status: 503, contentType: 'application/javascript', body: '' });
+        }
+        const blank = scenario === 'blank' && launches === 1;
+        return route.fulfill({ contentType: 'application/javascript', body: blank ? '' :
+          `setTimeout(() => document.querySelector('#root').innerHTML = '<input name="insuredAge">', ${scenario === 'slow' ? 800 : 0})` });
+      });
+      const agency = await context.newPage();
+      await agency.goto('https://portal.example.test/electronic');
+      const stale = await context.newPage();
+      await stale.route('**/*', route => route.fulfill({ contentType: 'text/html', body: '<input name="insuredAge">' }));
+      await stale.goto('https://aiahk-apps.example.test/pgs/old');
+      const entry = openIpgsForm(agency);
+      if (scenario === 'persistent') {
+        await assert.rejects(entry, { code: 'IPGS_ENTRY_FAILED' });
+      } else {
+        const page = await entry;
+        assert.equal(page.context(), context);
+        assert.notEqual(page, stale);
+        assert.equal(await page.locator('[name="insuredAge"]').count(), 1);
+      }
+      assert.equal(launches, attempts);
+      if (scenario !== 'same-tab') assert.equal(agency.isClosed(), false);
+      assert.equal(stale.isClosed(), false);
+      const messages = log.mock.calls.map(call => call.arguments[0]).join(' ');
+      assert.doesNotMatch(messages, /MANUAL|https?:/);
+      if (scenario === '503') assert.match(messages, /503/);
+    });
+  }
 });
 
 function runNode(script, args, env = process.env) {

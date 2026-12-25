@@ -53,6 +53,7 @@ function formatPercent(value) {
 
 export async function buildStandardHtml(model) {
   const currency = escapeHtml(model.currency);
+  const premiumDigits = currencyCode(model.currency) === 'USD' ? 0 : 2;
   const gender = model.insuredGender ? model.insuredGender + (model.insuredAge < 18 ? '孩' : '性') : '';
   const context = [`${model.insuredAge} 岁${gender}`, model.region, `${model.premiumTerm} 年缴`, '不提领']
     .filter(Boolean).join('　·　');
@@ -80,12 +81,12 @@ export async function buildStandardHtml(model) {
     .method{font-size:17px;line-height:1.55;border-top:1px solid var(--rule);border-radius:8px;margin-top:13px}
     </style><main id="poster"><div class="title"><h1>${escapeHtml(model.title)}｜退保收益与 IRR</h1></div>
     <p class="context">${escapeHtml(context)}</p>
-    <section class="facts" aria-label="计划摘要"><div><span>实际年缴基本保费</span><strong>${format(model.annualPremium, 2)} ${currency}</strong></div>
-    <div><span>${model.premiumTerm} 年总基本保费</span><strong>${format(model.totalPremium, 2)} ${currency}</strong></div>
+    <section class="facts" aria-label="计划摘要"><div><span>实际年缴基本保费</span><strong>${format(model.annualPremium, premiumDigits)} ${currency}</strong></div>
+    <div><span>${model.premiumTerm} 年总基本保费</span><strong>${format(model.totalPremium, premiumDigits)} ${currency}</strong></div>
     <div><span>按演示总额回本</span><strong>${model.breakEvenRow ? '第 ' + model.breakEvenRow.policyYear + ' 年' : '未达到'}</strong></div></section>
     <h2 class="section">关键年度退保金额与年化 IRR（演示） <span class="unit">金额单位：${currency}</span></h2>
     <table class="yield"><colgroup><col style="width:27%"><col style="width:21%"><col style="width:30%"><col style="width:22%"></colgroup>
-    <thead><tr><th>保单年度（年末年龄）</th><th>累计基本保费</th><th>年末退保发还总额<br>（含非保证利益）</th><th>退保 IRR</th></tr></thead>
+    <thead><tr><th>保单年度（年末年龄）</th><th>累计基本保费</th><th>年末退保发还总额</th><th>退保 IRR</th></tr></thead>
     <tbody>${table}</tbody></table>
     <p class="method">IRR 按期初缴纳基本保费、当年期末退保计算。</p>
     </main></html>`;

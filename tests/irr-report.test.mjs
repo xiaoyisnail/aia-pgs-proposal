@@ -86,6 +86,20 @@ test('无提领演示图保留金额，负值及无解留空，零值和正值�
     ['', '', '0.00%', '4.00%']);
 });
 
+test('无提领图按整元显示两项基本保费，计算仍保留分', async () => {
+  const model = buildIrrSummaryModel({
+    currency: '美元', annualPremium: 1234.12, premiumTerm: 5, sourcePages: [2],
+    rows: [{ policyYear: 5, age: 24, paidPremiumTotal: 6171, surrenderValueTotal: 6170 }],
+  }, 'sample.pdf');
+  const html = await buildStandardHtml(model);
+  assert.match(html, /<strong>1,234 美元<\/strong>/);
+  assert.match(html, /<strong>6,171 美元<\/strong>/);
+  assert.match(html, /<th>年末退保发还总额<\/th>/);
+  assert.doesNotMatch(html, /含非保证利益/);
+  assert.equal(model.breakEvenRow, null);
+  assert.ok(model.tableRows[0].irr < 0);
+});
+
 test('提领后逐年表提取现金提取和退保发还总额', () => {
   const row = parseWithdrawalRowCells([
     '9', '6', '250,000', '5,000', '512,296',
