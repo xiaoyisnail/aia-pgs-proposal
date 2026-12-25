@@ -51,9 +51,48 @@ function formatPercent(value) {
   return `${(value * 100).toFixed(2)}%`;
 }
 
-function buildHtml(model) {
-  const isWithdrawal = model.variant === 'withdrawal';
-  const tableRows = model.tableRows.map((row, index) => isWithdrawal ? `
+export async function buildStandardHtml(model) {
+  const currency = escapeHtml(model.currency);
+  const gender = model.insuredGender ? model.insuredGender + (model.insuredAge < 18 ? '孩' : '性') : '';
+  const context = [`${model.insuredAge} 岁${gender}`, model.region, `${model.premiumTerm} 年缴`, '不提领']
+    .filter(Boolean).join('　·　');
+  const format = (value, digits = 0) => value.toLocaleString('en-US', {
+    minimumFractionDigits: digits, maximumFractionDigits: digits,
+  });
+  const style = await fs.readFile(new URL('../assets/critical-illness-comparison.css', import.meta.url), 'utf8');
+  const table = model.tableRows.map(row => `
+    <tr class="${row.policyYear === model.breakEvenRow?.policyYear ? 'highlight' : ''}" data-year="${row.policyYear}">
+      <th scope="row">第 ${row.policyYear} 年（${row.age} 岁）${row.policyYear === model.breakEvenRow?.policyYear ? '<span class="mark">演示回本年</span>' : ''}</th>
+      <td>${format(row.paidPremiumTotal)}</td><td><strong>${format(row.surrenderValueTotal)}</strong></td>
+      <td class="rate">${Number.isFinite(row.irr) && row.irr >= 0 ? formatPercent(row.irr) : ''}</td>
+    </tr>`).join('');
+  return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>${style}
+    main{width:920px;padding:32px 39px 38px}.title{padding-top:30px}h1{font-size:43px}.context{font-size:21px}
+    .facts{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:20px}
+    .facts div{border:1px solid var(--rule);border-radius:10px;text-align:center;background:#fffdf8;padding:12px 4px}
+    .facts span{display:block;font-size:17px;color:#5d4c2d}.facts strong{font-size:27px;color:var(--navy)}
+    .section{font-size:29px}.unit{float:right;font:600 17px/39px "PingFang SC",sans-serif;color:#655942}
+    .yield thead th{white-space:normal;padding:13px 8px;font-size:18px;background:linear-gradient(115deg,#12384f,#205976);color:#fff}
+    .yield thead th:last-child{background:linear-gradient(115deg,#705a34,#806b43)}
+    .yield tbody th{font-size:19px;white-space:nowrap}.yield tbody td{font-size:24px;text-align:center}
+    .yield .mark{display:block;font-size:14px;color:#6a522e}.yield .rate{font-size:26px;font-weight:710;color:#173d52}
+    .yield tbody td:nth-child(3) strong{color:#153c54}
+    .method{font-size:17px;line-height:1.55;border-top:1px solid var(--rule);border-radius:8px;margin-top:13px}
+    </style><main id="poster"><div class="title"><h1>${escapeHtml(model.title)}｜退保收益与 IRR</h1></div>
+    <p class="context">${escapeHtml(context)}</p>
+    <section class="facts" aria-label="计划摘要"><div><span>实际年缴基本保费</span><strong>${format(model.annualPremium, 2)} ${currency}</strong></div>
+    <div><span>${model.premiumTerm} 年总基本保费</span><strong>${format(model.totalPremium, 2)} ${currency}</strong></div>
+    <div><span>按演示总额回本</span><strong>${model.breakEvenRow ? '第 ' + model.breakEvenRow.policyYear + ' 年' : '未达到'}</strong></div></section>
+    <h2 class="section">关键年度退保金额与年化 IRR（演示） <span class="unit">金额单位：${currency}</span></h2>
+    <table class="yield"><colgroup><col style="width:27%"><col style="width:21%"><col style="width:30%"><col style="width:22%"></colgroup>
+    <thead><tr><th>保单年度（年末年龄）</th><th>累计基本保费</th><th>年末退保发还总额<br>（含非保证利益）</th><th>退保 IRR</th></tr></thead>
+    <tbody>${table}</tbody></table>
+    <p class="method">IRR 按期初缴纳基本保费、当年期末退保计算。</p>
+    </main></html>`;
+}
+
+function buildWithdrawalHtml(model) {
+  const tableRows = model.tableRows.map((row, index) => `
     <tr class="${index % 2 ? 'alternate' : ''}">
       <td><strong>第 ${row.policyYear} 年</strong><span>${row.age} 岁</span></td>
       <td>${escapeHtml(formatCompactMoney(row.surrenderValueAfterWithdrawal, model.currency))}</td>
@@ -61,27 +100,15 @@ function buildHtml(model) {
       <td>${escapeHtml(formatCompactMoney(row.combinedValue, model.currency))}</td>
       <td>${row.growthMultiple.toFixed(2)} 倍</td>
     </tr>
-  ` : `
-    <tr class="${index % 2 ? 'alternate' : ''}">
-      <td><strong>第 ${row.policyYear} 年</strong><span>${row.age} 岁</span></td>
-      <td>${escapeHtml(formatCompactMoney(row.surrenderValueTotal, model.currency))}</td>
-      <td>${row.growthMultiple.toFixed(2)} 倍</td>
-    </tr>
   `).join('');
-  const tableHeader = isWithdrawal
-    ? `<tr>
+  const tableHeader = `<tr>
         <th>保单年度（岁数）</th>
         <th>退保发还金额</th>
         <th>累计提取金额</th>
         <th>合计总额</th>
         <th>增长率</th>
-      </tr>`
-    : `<tr>
-        <th>保单年度（岁数）</th>
-        <th>退保发还金额</th>
-        <th>增长率（倍）</th>
       </tr>`;
-  const withdrawalPlan = isWithdrawal ? `
+  const withdrawalPlan = `
     <section class="withdrawal-plan">
       <div>
         <span>提领期间</span>
@@ -96,31 +123,8 @@ function buildHtml(model) {
         <strong>${formatPercent(model.withdrawalToPremiumRatio)}</strong>
       </div>
     </section>
-  ` : '';
-  const standardDetails = !isWithdrawal ? (() => {
-    const milestoneCards = model.irrMilestones.map(milestone => `
-      <div class="milestone ${milestone.policyYear ? '' : 'unreached'}">
-        <span class="target">约 ${milestone.targetPercent.toFixed(1)}%</span>
-        <strong>${milestone.policyYear ? `第 ${milestone.policyYear} 年` : '未达到'}</strong>
-        <small>${milestone.policyYear ? `实际 ${formatPercent(milestone.irr)}` : `截至第 ${model.lastPolicyYear} 年`}</small>
-      </div>
-    `).join('');
-    const breakEven = model.breakEvenRow
-      ? `第 ${model.breakEvenRow.policyYear} 个保单年度`
-      : `截至第 ${model.lastPolicyYear} 年尚未回本`;
-    return `
-      <div class="break-even">
-        <span>静态回本期</span>
-        <strong>${escapeHtml(breakEven)}</strong>
-      </div>
-      <div class="section-title">
-        <h2>IRR 里程碑</h2>
-        <span>首次达到对应显示收益率的保单年度</span>
-      </div>
-      <section class="milestones">${milestoneCards}</section>
-    `;
-  })() : '';
-  const withdrawalDetails = isWithdrawal ? `
+  `;
+  const withdrawalDetails = `
     <section class="withdrawal-irr">
       <div>
         <span>累计提取总额</span>
@@ -131,10 +135,8 @@ function buildHtml(model) {
         <strong>${model.finalIrr === null ? '-' : formatPercent(model.finalIrr)}</strong>
       </div>
     </section>
-  ` : '';
-  const note = isWithdrawal
-    ? '计算口径：每个保单年度期初缴付当年保费；每年提取金额及目标年度末“现金提取后之退保发还金额”作为期末现金流。合计总额为累计提取金额加当年退保发还金额。'
-    : '计算口径：每个保单年度期初缴付当年保费，最多缴至供款年期；该年度终结时取得 PDF“详细说明”中的退保发还金额总额。';
+  `;
+  const note = '计算口径：每个保单年度期初缴付当年保费；每年提取金额及目标年度末“现金提取后之退保发还金额”作为期末现金流。合计总额为累计提取金额加当年退保发还金额。';
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -149,26 +151,10 @@ function buildHtml(model) {
       color: #17313a;
     }
     #poster {
-      --hero-start: #14333d;
-      --hero-end: #1d6c67;
-      --hero-glow: rgba(38, 190, 163, .24);
-      --eyebrow: #c9fff3;
-      --table: #176c68;
-      --alternate: #f1f7f6;
-      --soft-start: #e9f7f3;
-      --soft-end: #d8f0e9;
-      --soft-border: #b8ded2;
-      --soft-text: #126159;
-      --accent: #f1aa43;
       width: 1080px;
       min-height: 1660px;
       padding: 0 54px 48px;
-      background:
-        radial-gradient(circle at 92% 4%, var(--hero-glow), transparent 25%),
-        linear-gradient(180deg, #f7fbfa 0%, #edf4f3 100%);
       overflow: hidden;
-    }
-    #poster.withdrawal {
       --hero-start: #302044;
       --hero-end: #704263;
       --hero-glow: rgba(189, 92, 146, .23);
@@ -179,7 +165,6 @@ function buildHtml(model) {
       --soft-end: #f0dce9;
       --soft-border: #dfb8cf;
       --soft-text: #71355f;
-      --accent: #d879a7;
       background:
         radial-gradient(circle at 92% 4%, var(--hero-glow), transparent 25%),
         linear-gradient(180deg, #fcf8fb 0%, #f5edf3 100%);
@@ -340,50 +325,6 @@ function buildHtml(model) {
       font-size: 25px;
       line-height: 1.2;
     }
-    .break-even {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      min-height: 94px;
-      margin-top: 28px;
-      padding: 20px 28px;
-      border-radius: 18px;
-      background: linear-gradient(110deg, var(--soft-start), var(--soft-end));
-      border: 1px solid var(--soft-border);
-    }
-    .break-even span { color: #52726f; font-size: 22px; font-weight: 700; }
-    .break-even strong { color: var(--soft-text); font-size: 31px; }
-    .milestones {
-      display: grid;
-      grid-template-columns: repeat(5, 1fr);
-      gap: 12px;
-    }
-    .milestone {
-      min-height: 142px;
-      padding: 18px 15px;
-      border-radius: 16px;
-      background: #fff;
-      border-top: 5px solid var(--accent);
-      box-shadow: 0 8px 24px rgba(23, 49, 58, .06);
-      text-align: center;
-    }
-    .milestone .target {
-      display: inline-block;
-      padding: 4px 10px;
-      border-radius: 999px;
-      color: #7a4b0d;
-      background: #fff1d7;
-      font-size: 18px;
-      font-weight: 700;
-    }
-    .milestone strong {
-      display: block;
-      margin: 13px 0 4px;
-      color: #17313a;
-      font-size: 25px;
-    }
-    .milestone small { color: #657d82; font-size: 17px; }
-    .milestone.unreached { opacity: .68; border-top-color: #9bb0b4; }
     .withdrawal-irr {
       display: grid;
       grid-template-columns: 1fr 1.35fr;
@@ -433,9 +374,9 @@ function buildHtml(model) {
   </style>
 </head>
 <body>
-  <main id="poster" class="${isWithdrawal ? 'withdrawal' : 'standard'}">
+  <main id="poster" class="withdrawal">
     <header class="hero">
-      <span class="eyebrow">${isWithdrawal ? '储蓄险 · 提领数据说明' : '储蓄险 · IRR 数据说明'}</span>
+      <span class="eyebrow">储蓄险 · 提领数据说明</span>
       <h1>${escapeHtml(model.title)}</h1>
       <p class="hero-meta">受保人投保年龄 ${model.insuredAge} 岁 · ${model.premiumTerm} 年缴 · 总保费 ${escapeHtml(formatCompactMoney(model.totalPremium, model.currency))}</p>
     </header>
@@ -448,15 +389,14 @@ function buildHtml(model) {
 
     ${withdrawalPlan}
     <div class="section-title">
-      <h2>${isWithdrawal ? '历年退保价值与累计提取' : '关键保单年度'}</h2>
-      <span>${isWithdrawal ? '主情景 · 合计总额相对初始总保费' : '退保发还金额 · 总保费倍数'}</span>
+      <h2>历年退保价值与累计提取</h2>
+      <span>主情景 · 合计总额相对初始总保费</span>
     </div>
-    <table class="${isWithdrawal ? 'withdrawal-table' : ''}">
+    <table class="withdrawal-table">
       <thead>${tableHeader}</thead>
       <tbody>${tableRows}</tbody>
     </table>
 
-    ${standardDetails}
     ${withdrawalDetails}
 
     <p class="notice">${escapeHtml(note)} 金额及 IRR 仅作计划书数据整理。</p>
@@ -486,11 +426,13 @@ export async function renderIrrSummaryImage(model, outputPath) {
       headless: true,
       args: ['--hide-scrollbars'],
     });
+    const withdrawal = model.variant === 'withdrawal';
     const page = await browser.newPage({
-      viewport: { width: 1080, height: 1800 },
-      deviceScaleFactor: 1,
+      viewport: { width: withdrawal ? 1080 : 920, height: 1800 },
+      deviceScaleFactor: withdrawal ? 1 : 2,
     });
-    await page.setContent(buildHtml(model), { waitUntil: 'load' });
+    const html = withdrawal ? buildWithdrawalHtml(model) : await buildStandardHtml(model);
+    await page.setContent(html, { waitUntil: 'load' });
     await page.evaluate(() => document.fonts.ready);
     await page.locator('#poster').screenshot({
       path: partialPath,

@@ -2098,6 +2098,7 @@ async function main() {
         OUTPUT.irrWorkbookPath,
         {
           generateSummaryImage: CONFIG.largeSavingsBatchRole !== 'withdrawal',
+          region: CONFIG.region,
           summaryImagePath: OUTPUT.irrSummaryImagePath,
         },
       );

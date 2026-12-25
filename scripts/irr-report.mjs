@@ -266,6 +266,8 @@ export async function extractSavingsProposalData(pdfPath) {
 
     return {
       productName: parseProductName(firstRows),
+      insuredGender: normalizeText(firstRows.map(rowText).join(' '))
+        .match(/受保人姓名.*?年[齡龄][:：]\d+性[別别][:：]([男女])/)?.[1],
       currency: parseCurrency(firstRows) || '美元',
       annualPremium,
       premiumTerm,
@@ -329,42 +331,28 @@ export function calculateIrr(cashFlows) {
   return (low + high) / 2;
 }
 
-export function buildIrrSummaryModel(data, pdfPath) {
+export function buildIrrSummaryModel(data, pdfPath, region) {
   const totalPremium = data.annualPremium * data.premiumTerm;
-  const rows = data.rows.map(row => {
-    const irr = calculateIrr(buildCashFlows(
-      row.policyYear,
-      data.annualPremium,
-      data.premiumTerm,
-      row.surrenderValueTotal,
-    ));
-    return {
-      ...row,
-      irr,
-      growthMultiple: row.surrenderValueTotal / totalPremium,
-    };
-  });
+  const rows = data.rows.filter(row => row.age <= 100);
+  if (!rows.length) throw new IrrReportError('IRR_IMAGE_NO_ROWS', '没有年末年龄不超过 100 岁的保单年度');
   const lastPolicyYear = rows.at(-1).policyYear;
-  const breakEvenRow = rows.find(row => row.surrenderValueTotal >= totalPremium) || null;
-  const firstTableYear = breakEvenRow?.policyYear
-    || Math.min(data.premiumTerm, lastPolicyYear);
-  const tableYears = new Set([firstTableYear, lastPolicyYear]);
-  for (let year = 20; year <= lastPolicyYear; year += 10) {
-    if (year > firstTableYear) tableYears.add(year);
-  }
-  const targets = [3, 4, 5, 6, 6.5];
-  const irrMilestones = targets.map(targetPercent => {
-    const row = rows.find(candidate => candidate.irr !== null
-      && Math.round(candidate.irr * 10_000) / 100 >= targetPercent);
-    return {
-      targetPercent,
-      policyYear: row?.policyYear || null,
-      irr: row?.irr ?? null,
-    };
-  });
+  const premiumCents = Math.round(data.annualPremium * 100);
+  const breakEvenRow = rows.find(row =>
+    Math.round(row.surrenderValueTotal * 100) >= premiumCents * data.premiumTerm) || null;
+  const tableRows = rows.filter(row => row.policyYear % 5 === 0
+    || row === breakEvenRow || row.policyYear === lastPolicyYear).map(row => ({
+    ...row,
+    // 刚好收回已缴保费时，避免二分法的微小负误差把 0.00% 隐藏。
+    irr: Math.round(row.surrenderValueTotal * 100) === premiumCents * Math.min(row.policyYear, data.premiumTerm)
+      ? 0 : calculateIrr(buildCashFlows(
+        row.policyYear, data.annualPremium, data.premiumTerm, row.surrenderValueTotal,
+      )),
+  }));
   return {
     variant: 'standard',
-    title: '香港友邦储蓄保险计划',
+    title: toSimplified(data.productName || '').replace(/储蓄保险计划$/, '') || '香港友邦储蓄保险计划',
+    insuredGender: data.insuredGender,
+    region: region ? toSimplified(region).replace(/^中华人民共和国$/, '中国内地') : '',
     currency: toSimplified(data.currency),
     insuredAge: data.rows[0].age - data.rows[0].policyYear,
     annualPremium: data.annualPremium,
@@ -372,8 +360,7 @@ export function buildIrrSummaryModel(data, pdfPath) {
     totalPremium,
     lastPolicyYear,
     breakEvenRow,
-    tableRows: rows.filter(row => tableYears.has(row.policyYear)),
-    irrMilestones,
+    tableRows,
     sourceLabel: `PDF 第 ${data.sourcePages.join('、')} 页“详细说明”`,
     sourceFile: path.basename(pdfPath),
   };
@@ -694,7 +681,7 @@ export async function generateIrrReport(
     summaryImagePath = options.summaryImagePath || buildIrrSummaryImagePath(pdfPath);
     const summaryModel = data.hasWithdrawalPlan
       ? buildWithdrawalSummaryModel(data, pdfPath)
-      : buildIrrSummaryModel(data, pdfPath);
+      : buildIrrSummaryModel(data, pdfPath, options.region);
     await renderIrrSummaryImage(summaryModel, summaryImagePath);
   }
   return {

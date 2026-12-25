@@ -9,6 +9,7 @@ import {
   parseDetailedRowCells,
   parseWithdrawalRowCells,
 } from '../scripts/irr-report.mjs';
+import { buildStandardHtml } from '../scripts/irr-summary-image.mjs';
 
 test('逐年表格行提取退保发还金额总额', () => {
   const row = parseDetailedRowCells([
@@ -41,8 +42,8 @@ test('长期高额退保价值不会因 NPV 溢出漏算 IRR', () => {
   assert.ok(irr > 0.06 && irr < 0.07);
 });
 
-test('IRR 说明图使用回本年、十年节点和最后年度', () => {
-  const rows = Array.from({ length: 30 }, (_, index) => {
+test('无提领图保留回本年、五年节点和非整五的末年，按投保年龄计算', () => {
+  const rows = Array.from({ length: 97 }, (_, index) => {
     const policyYear = index + 1;
     return {
       age: policyYear + 3,
@@ -59,12 +60,30 @@ test('IRR 说明图使用回本年、十年节点和最后年度', () => {
     rows,
     sourcePages: [10, 11],
   }, '/tmp/環宇盈活_不提取.pdf');
-  assert.equal(model.title, '香港友邦储蓄保险计划');
+  assert.equal(model.title, '环宇盈活');
   assert.equal(model.insuredAge, 3);
   assert.equal(model.totalPremium, 200);
   assert.equal(model.breakEvenRow.policyYear, 3);
-  assert.deepEqual(model.tableRows.map(row => row.policyYear), [3, 20, 30]);
-  assert.equal(model.irrMilestones.length, 5);
+  assert.deepEqual(model.tableRows.map(row => row.policyYear),
+    [3, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 97]);
+});
+
+test('无提领演示图保留金额，负值及无解留空，零值和正值显示两位小数', async () => {
+  const rows = Array.from({ length: 20 }, (_, i) => ({
+    age: i + 41, policyYear: i + 1, paidPremiumTotal: 100,
+    surrenderValueTotal: i < 5 ? 0 : i < 14 ? 87 : i < 19 ? 100 : 100 * 1.04 ** 20,
+  }));
+  const model = buildIrrSummaryModel({
+    currency: '港幣', premiumTerm: 1, annualPremium: 100, rows, sourcePages: [2],
+  }, 'sample.pdf');
+  assert.deepEqual(model.tableRows.map(row => row.policyYear), [5, 10, 15, 20]);
+  assert.ok(model.tableRows[1].irr < 0);
+  const html = await buildStandardHtml(model);
+  assert.match(html, /金额单位：港币/);
+  assert.match(html, /年化 IRR（演示）/);
+  assert.match(html, /<strong>87<\/strong>/);
+  assert.deepEqual([...html.matchAll(/class="rate">([^<]*)</g)].map(match => match[1]),
+    ['', '', '0.00%', '4.00%']);
 });
 
 test('提领后逐年表提取现金提取和退保发还总额', () => {
