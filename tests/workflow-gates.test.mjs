@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import { chromium } from 'playwright';
 import { findChromeExecutable, resolveDefaultChromeDir } from '../scripts/runtime-platform.mjs';
-import { openIpgs, openIpgsForm } from '../scripts/generate-proposal.mjs';
+import { advanceToSummary, openIpgs, openIpgsForm } from '../scripts/generate-proposal.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -151,6 +151,48 @@ test('iPGS+ entry waits for the insured form and recovers in the original Chrome
       assert.doesNotMatch(messages, /MANUAL|https?:/);
       if (scenario === '503') assert.match(messages, /503/);
     });
+  }
+});
+
+test('储蓄险直接进入概要首页时不点击下一步，保留提领设置机会', async () => {
+  const page = { url: () => 'https://example.test/pgs/a/#/abstract/index' };
+  await advanceToSummary(page, 'savings');
+});
+
+test('附加契约分流拒绝提领子页、未知跳转及危疾险意外跳步', async () => {
+  for (const route of ['/abstract/po', '/abstract/po-result', '/setting/index?next=/abstract/index']) {
+    const page = { url: () => 'https://example.test/pgs/a/#' + route };
+    await assert.rejects(advanceToSummary(page, 'savings'), { code: 'STEP4_ROUTE_MISMATCH' });
+  }
+  const page = { url: () => 'https://example.test/pgs/a/#/abstract/index' };
+  await assert.rejects(advanceToSummary(page, 'criticalIllness'), { code: 'STEP4_ROUTE_MISMATCH' });
+});
+
+test('附加契约只点击一次，进入概要后不多点，误入提领子页则停止', async t => {
+  const executablePath = findChromeExecutable();
+  if (!executablePath) return t.skip('Chrome not installed');
+  const browser = await chromium.launch({ executablePath, headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(`<button onclick="window.clicks++; location.hash = window.destination">下一步</button>`);
+  await page.evaluate(() => {
+    location.hash = '/abstract/index?view=summary';
+    window.clicks = 0;
+  });
+  await advanceToSummary(page, 'savings');
+  assert.equal(await page.evaluate(() => window.clicks), 0);
+  for (const destination of ['/abstract/index', '/abstract/po']) {
+    await page.evaluate(route => {
+      location.hash = '/rider/index';
+      window.clicks = 0;
+      window.destination = route;
+    }, destination);
+    if (destination === '/abstract/index') {
+      await advanceToSummary(page, 'savings');
+    } else {
+      await assert.rejects(advanceToSummary(page, 'savings'), { code: 'STEP5_ROUTE_MISMATCH' });
+    }
+    assert.equal(await page.evaluate(() => window.clicks), 1);
   }
 });
 

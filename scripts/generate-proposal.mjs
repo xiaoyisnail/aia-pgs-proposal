@@ -1577,6 +1577,39 @@ export async function openIpgsForm(agency) {
   }
 }
 
+export async function advanceToSummary(page, productType) {
+  const route = () => {
+    const { hash, pathname } = new URL(page.url());
+    return hash ? hash.slice(1).split('?')[0] : pathname;
+  };
+  const isSummary = () => /^\/abstract\/index\/?$/i.test(route());
+  // WF may go straight to the summary. Step 5 must handle withdrawals before clicking Next.
+  if (productType === 'savings' && isSummary()) {
+    console.log('   已直接进入概要，无附加契约页');
+    return;
+  }
+  if (!/^\/rider\//i.test(route())) {
+    throw new LoginError('STEP4_ROUTE_MISMATCH', `基本计划后的页面不符合预期：${route()}`);
+  }
+  const riderRoute = page.url();
+  if (!await clickEnabledButton(page, /^(下一步|Next)$/i, 'Step4 下一步')) {
+    throw new LoginError('STEP4_NEXT_NOT_CLICKED', '附加契约页下一步不可点击');
+  }
+  const riderDeadline = Date.now() + 30_000;
+  while (Date.now() < riderDeadline && page.url() === riderRoute) await sleep(250);
+  if (page.url() === riderRoute) {
+    throw new LoginError('STEP4_ROUTE_TIMEOUT', '附加契约页提交后路由未变化');
+  }
+  if (!isSummary()) {
+    throw new LoginError(
+      'STEP5_ROUTE_MISMATCH',
+      `预期概要首页，实际 ${route()}`,
+    );
+  }
+  await waitPgsCycle(page, 30_000);
+  await inspectPgsState(page, 'Step4 下一步后');
+}
+
 // ====== 主流程 ======
 async function main() {
   const TOTAL_START = Date.now();
@@ -2000,26 +2033,7 @@ async function main() {
 
   // ════════════════ Step 4: 附加契约 ════════════════
   console.log('\n─── Step 4: 附加契约 ───');
-  if (!/\/rider\//i.test(page.url())) {
-    throw new LoginError('STEP4_ROUTE_MISMATCH', `预期附加契约页，实际 ${page.url().split('?')[0]}`);
-  }
-  const riderRoute = page.url();
-  if (!await clickEnabledButton(page, /^(下一步|Next)$/i, 'Step4 下一步')) {
-    throw new LoginError('STEP4_NEXT_NOT_CLICKED', '附加契约页下一步不可点击');
-  }
-  const riderDeadline = Date.now() + 30_000;
-  while (Date.now() < riderDeadline && page.url() === riderRoute) await sleep(250);
-  if (page.url() === riderRoute) {
-    throw new LoginError('STEP4_ROUTE_TIMEOUT', '附加契约页提交后路由未变化');
-  }
-  if (!/\/abstract\//i.test(page.url())) {
-    throw new LoginError(
-      'STEP5_ROUTE_MISMATCH',
-      `预期概要页，实际 ${page.url().split('?')[0]}`,
-    );
-  }
-  await waitPgsCycle(page, 30_000);
-  await inspectPgsState(page, 'Step4 下一步后');
+  await advanceToSummary(page, CONFIG.productType);
   tick('Step4');
 
   // ════════════════ Step 5: 概要 ════════════════

@@ -2,7 +2,8 @@
 
 本 Skill 按香港友邦 iPGS+ 的危疾保障和储蓄保险两类参数模型动态选择具体产品，
 可复用 Agency Corner 会话，未登录时等待用户手动登录，再完成 iPGS+ 填表和 PDF 保存。已完整
-生成验证 OYS2、EOYS、GF 和 GP3；也可直接用已有储蓄险 PDF 生成 IRR 表、说明图
+生成验证 OYS2、EOYS、GF 和 GP3；财富盈活（WF）已实测美元 5 年缴不提领。
+也可直接用已有储蓄险 PDF 生成 IRR 表、说明图
 和多方案分析书，无需登录 AIA。
 
 给 Windows WorkBuddy 或其它 Agent 只需这一句：
@@ -215,6 +216,10 @@ EOYS 不提供“额外保费”控件，参数为 `false` 时脚本会验证后
 
 GP3“盈御3”使用 `examples/gp3-savings-child.json`。该示例只提供
 `productName: "盈御3"`，脚本会动态匹配页面上的 GP3 产品卡。
+
+财富盈活用 `productName: "财富盈活"`，可选代码 `WF`，不要沿用环宇盈活的 `GF`。
+基本计划后如果直接显示概要页，脚本会自动接续，无需手动点击。WF 的提领与大单
+六方案尚未实测。
 
 不提领必须明确使用 `"withdrawalPlan": { "enabled": false }`。同额提领使用
 `examples/gf-savings-withdrawal-child.json`：

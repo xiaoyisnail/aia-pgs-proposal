@@ -130,16 +130,20 @@
 「預算每年保費」应使用 Playwright 的真实 click。页面几何顶层命中检查会在部分
 渲染状态下错误地认为按钮被遮挡，不能据此跳过这个必要步骤。
 
-GF 和 GP3 已完整生成验证。其他同类产品在共同字段不成立时必须报错停止。两类
+GF 和 GP3 已完整生成验证；WF 已实测美元 5 年缴、不提领。共同字段不成立时必须报错停止。两类
 产品都只有在「下一步」真实 enabled 时点击。
 
-成功门：路由由 `/basicInfo/` 变为 `/rider/`。
+成功门：离开 `/basicInfo/` 后进入 `/rider/`，储蓄险也可直接到 `/abstract/index`。
 
 ## 4. 附加契约（Step 4）
 
-默认全部不勾选，直接 `下一步`。
+按当前页面判断，不按产品代码强制跳步：
 
-成功门：路由由 `/rider/` 变为 `/abstract/`。
+- 到达 `/rider/`：不勾选附加契约，点击一次「下一步」，确认进入 `/abstract/index`。
+- 储蓄险直接到达 `/abstract/index`（财富盈活 WF 实测）：不点击「下一步」，直接执行
+  Step 5，先处理是否提领。不要重新打开 iPGS+。
+- `/abstract/po` 和 `/abstract/po-result` 是提领子页，不是概要首页。意外跳转应停止，
+  基本计划后报 `STEP4_ROUTE_MISMATCH`，附加契约后报 `STEP5_ROUTE_MISMATCH`。
 
 ## 5. 概要（Step 5）
 
